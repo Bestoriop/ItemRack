@@ -264,18 +264,18 @@ local function item_label(id)
 	if id==ItemRackQueue.STOP then
 		return "-- stop --"
 	end
-	return Rack.GetNameByID(id) or ("objet "..id)
+	return Rack.GetNameByID(id) or ("item "..id)
 end
 
 function ItemRackQueue.Print(setname,slot)
 	local queue = ItemRackQueue.Get(setname,slot)
 	if not queue then
-		msg("Pas de queue pour le slot "..slot.." du set \""..setname.."\".")
+		msg("No queue for slot "..slot.." of set \""..setname.."\".")
 		return
 	end
 
 	local set = ItemRackQueue.GetSet(setname)
-	msg("\""..setname.."\" slot "..slot.." ("..(queue.enabled and "active" or "inactive")..")")
+	msg("\""..setname.."\" slot "..slot.." ("..(queue.enabled and "enabled" or "disabled")..")")
 	for i=1,table.getn(queue.list) do
 		local id = queue.list[i]
 		local text = i..". "..item_label(id)
@@ -285,7 +285,7 @@ function ItemRackQueue.Print(setname,slot)
 		local stats = id~=ItemRackQueue.STOP and ItemRackQueue.GetStats(id)
 		if stats then
 			if stats.priority then text = text.." [priority]" end
-			if stats.keep then text = text.." [keep]" end
+			if stats.keep then text = text.." [pause queue]" end
 			if stats.delay then text = text.." [delay "..stats.delay.."]" end
 		end
 		DEFAULT_CHAT_FRAME:AddMessage(text)
@@ -293,18 +293,18 @@ function ItemRackQueue.Print(setname,slot)
 end
 
 local function usage()
-	msg("commandes de test (le nom du set vient toujours en dernier)")
+	msg("test commands (the set name always comes last)")
 	DEFAULT_CHAT_FRAME:AddMessage("/irq create <slot> <set>")
 	DEFAULT_CHAT_FRAME:AddMessage("/irq show <slot> <set>")
 	DEFAULT_CHAT_FRAME:AddMessage("/irq on <slot> <set>   |   /irq off <slot> <set>")
 	DEFAULT_CHAT_FRAME:AddMessage("/irq top|up|down|bottom <slot> <position> <set>")
-	DEFAULT_CHAT_FRAME:AddMessage("/irq priority|keep <slot> <position> <0 ou 1> <set>")
-	DEFAULT_CHAT_FRAME:AddMessage("/irq delay <slot> <position> <secondes> <set>")
+	DEFAULT_CHAT_FRAME:AddMessage("/irq priority|pause <slot> <position> <0 or 1> <set>")
+	DEFAULT_CHAT_FRAME:AddMessage("/irq delay <slot> <position> <seconds> <set>")
 	DEFAULT_CHAT_FRAME:AddMessage("/irq delete <slot> <set>")
 end
 
 local moves = { top=true, up=true, down=true, bottom=true }
-local stat_keys = { priority=true, keep=true, delay=true }
+local stat_keys = { priority="priority", pause="keep", delay="delay" }
 
 function ItemRackQueue.SlashHandler(input)
 	local _,_,command,rest = string.find(input or "","^(%a+)%s+(.+)$")
@@ -329,11 +329,11 @@ function ItemRackQueue.SlashHandler(input)
 		return
 	end
 	if not ItemRackQueue.GetSet(setname) then
-		msg("Set \""..setname.."\" introuvable (respecte les majuscules).")
+		msg("Set \""..setname.."\" not found (case sensitive).")
 		return
 	end
 	if not ItemRackQueue.IsSlotInSet(setname,slot) then
-		msg("Le slot "..slot.." n'est pas actif dans le set \""..setname.."\".")
+		msg("Slot "..slot.." is not part of set \""..setname.."\".")
 		return
 	end
 
@@ -354,7 +354,7 @@ function ItemRackQueue.SlashHandler(input)
 			if command~="delay" then
 				value = value~=0 and 1 or nil
 			end
-			ItemRackQueue.SetStat(id,command,value)
+			ItemRackQueue.SetStat(id,stat_keys[command],value)
 		end
 	else
 		usage()

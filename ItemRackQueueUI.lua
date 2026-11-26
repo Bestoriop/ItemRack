@@ -81,17 +81,17 @@ local function icon_tooltip()
 	if not tooltips_on() then return end
 	local slot = this.slot
 	GameTooltip:SetOwner(this,"ANCHOR_RIGHT")
-	GameTooltip:AddLine("Queue : "..slot_label(slot))
+	GameTooltip:AddLine("Queue: "..slot_label(slot))
 	if not is_ticked(slot) then
-		GameTooltip:AddLine("Slot inactif",.6,.6,.6)
+		GameTooltip:AddLine("Slot not in this set",.6,.6,.6)
 	elseif not is_editable(slot) then
-		GameTooltip:AddLine("Enregistre le set (Save) pour configurer ce slot",1,.5,.5)
+		GameTooltip:AddLine("Save the set to configure this slot",1,.5,.5)
 	else
 		local queue = Q.Get(current_setname(),slot)
 		if queue and queue.enabled then
-			GameTooltip:AddLine("Queue active",.3,1,.3)
+			GameTooltip:AddLine("Queue enabled",.3,1,.3)
 		else
-			GameTooltip:AddLine("Cliquer pour configurer",.8,.8,.8)
+			GameTooltip:AddLine("Click to configure",.8,.8,.8)
 		end
 	end
 	GameTooltip:Show()
@@ -175,12 +175,12 @@ local function check_button(name,text,x,y,onclick)
 	return button
 end
 
-push_button("ItemRackQueue_Back","Retour",50,129,-10,function()
+push_button("ItemRackQueue_Back","Back",50,129,-10,function()
 	PlaySound("GAMEGENERICBUTTONPRESS")
 	UI.Close()
 end)
 
-local enabled_check = check_button("ItemRackQueue_Enabled","Queue active",8,-36,function()
+local enabled_check = check_button("ItemRackQueue_Enabled","Queue enabled",8,-36,function()
 	Q.SetEnabled(UI.setname,UI.slot,this:GetChecked())
 	UI.UpdateIcons()
 end)
@@ -201,15 +201,15 @@ local function row_tooltip()
 	if not id or not tooltips_on() then return end
 	GameTooltip:SetOwner(this,"ANCHOR_RIGHT")
 	if id==Q.STOP then
-		GameTooltip:AddLine("Arret de la queue")
-		GameTooltip:AddLine("Les objets places sous cette ligne ne sont pas utilises.",.8,.8,.8,1)
+		GameTooltip:AddLine("Stop queue here")
+		GameTooltip:AddLine("Items below this line are not used.",.8,.8,.8,1)
 	elseif GetItemInfo(base_item(id)) then
 		GameTooltip:SetHyperlink("item:"..id..":0")
 	else
-		GameTooltip:AddLine(Rack.GetNameByID(id) or ("objet "..id))
+		GameTooltip:AddLine(Rack.GetNameByID(id) or ("item "..id))
 	end
 	if id~=Q.STOP and not Q.IsCarried(id) then
-		GameTooltip:AddLine("Absent : clic droit pour retirer",1,.5,.5)
+		GameTooltip:AddLine("Not carried: right-click to remove",1,.5,.5)
 	end
 	GameTooltip:Show()
 end
@@ -269,32 +269,30 @@ end
 
 local move_buttons = {
 	push_button("ItemRackQueue_Top","Top",42,9,-182,function() move("top") end),
-	push_button("ItemRackQueue_Up","Haut",42,51,-182,function() move("up") end),
-	push_button("ItemRackQueue_Down","Bas",42,93,-182,function() move("down") end),
-	push_button("ItemRackQueue_Bottom","Fin",42,135,-182,function() move("bottom") end),
+	push_button("ItemRackQueue_Up","Up",42,51,-182,function() move("up") end),
+	push_button("ItemRackQueue_Down","Down",42,93,-182,function() move("down") end),
+	push_button("ItemRackQueue_Bottom","Bottom",42,135,-182,function() move("bottom") end),
 }
 
 -- options de l'objet selectionne (communes a tous les sets)
 
-local item_title = label(view,"GameFontNormalSmall",10,-205,168)
-
-local priority_check = check_button("ItemRackQueue_Priority","Priority",8,-218,function()
+local priority_check = check_button("ItemRackQueue_Priority","Priority",8,-208,function()
 	local id = selected_item()
 	if id then Q.SetStat(id,"priority",this:GetChecked() and 1 or nil) end
 end)
 
-local keep_check = check_button("ItemRackQueue_Keep","Keep",96,-218,function()
+local keep_check = check_button("ItemRackQueue_Keep","Pause Queue",88,-208,function()
 	local id = selected_item()
 	if id then Q.SetStat(id,"keep",this:GetChecked() and 1 or nil) end
 end)
 
-local delay_label = label(view,"GameFontHighlightSmall",12,-247,60)
+local delay_label = label(view,"GameFontHighlightSmall",12,-237,60)
 delay_label:SetText("Delay (s)")
 
 local delay_box = CreateFrame("EditBox","ItemRackQueue_Delay",view,"InputBoxTemplate")
 delay_box:SetWidth(44)
 delay_box:SetHeight(18)
-delay_box:SetPoint("TOPLEFT",view,"TOPLEFT",78,-243)
+delay_box:SetPoint("TOPLEFT",view,"TOPLEFT",78,-233)
 delay_box:SetAutoFocus(false)
 delay_box:SetNumeric(true)
 delay_box:SetMaxLetters(4)
@@ -363,7 +361,7 @@ function UI.Update()
 				local name,texture = Rack.GetNameByID(id)
 				local _,_,quality = GetItemInfo(base_item(id))
 				row.icon:SetTexture(texture or "Interface\\Icons\\INV_Misc_QuestionMark")
-				row.text:SetText(name or ("objet "..id))
+				row.text:SetText(name or ("item "..id))
 				if quality then
 					local r,g,b = GetItemQualityColor(quality)
 					row.text:SetTextColor(r,g,b)
@@ -400,15 +398,12 @@ function UI.Update()
 	show_if(delay_box,id)
 	if id then
 		local stats = Q.GetStats(id) or {}
-		item_title:SetText("Tous les sets : "..(Rack.GetNameByID(id) or id))
 		priority_check:SetChecked(stats.priority)
 		keep_check:SetChecked(stats.keep)
 		local text = stats.delay and tostring(stats.delay) or ""
 		if delay_box:GetText()~=text then
 			delay_box:SetText(text)
 		end
-	else
-		item_title:SetText("Selectionne un objet")
 	end
 end
 
