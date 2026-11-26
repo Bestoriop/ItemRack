@@ -206,6 +206,34 @@ function ItemRackQueue.Move(setname,slot,index,direction)
 	return target
 end
 
+-- vrai si l'objet est porte ou dans les sacs (la banque ne compte pas)
+function ItemRackQueue.IsCarried(id)
+	for inv=1,19 do
+		if GetInventoryItemLink("player",inv) then
+			local _,wornId = Rack.GetItemInfo(inv)
+			if wornId==id then return true end
+		end
+	end
+	for bag=0,4 do
+		for bagSlot=1,GetContainerNumSlots(bag) do
+			if GetContainerItemLink(bag,bagSlot) then
+				local _,bagId = Rack.GetItemInfo(bag,bagSlot)
+				if bagId==id then return true end
+			end
+		end
+	end
+end
+
+-- retire de la liste un objet qui n'est plus porte ni dans les sacs
+function ItemRackQueue.Remove(setname,slot,index)
+	local queue = ItemRackQueue.Get(setname,slot)
+	local id = queue and queue.list[index or 0]
+	if id and id~=ItemRackQueue.STOP and not ItemRackQueue.IsCarried(id) then
+		table.remove(queue.list,index)
+		return true
+	end
+end
+
 --[[ Options par objet (communes a tous les sets) ]]
 
 function ItemRackQueue.GetStats(id)
