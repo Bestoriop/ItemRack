@@ -469,6 +469,7 @@ local function player_can_wear(bag,slot,invslot)
 
 	return canWear
 end
+ItemRack.PlayerCanWear = player_can_wear -- used by ItemRackQueue.lua
 
 -- the old central info gatherer, now a wrapper to Rack.GetItemInfo
 local function get_item_info(bag,slot)
@@ -2715,7 +2716,7 @@ function ItemRack_Sets_Save_OnClick()
 
 	local setname = ItemRack_Sets_Name:GetText()
 	local itemcount, itemname, itemslot = 0
-	local oldkey, oldkeyindex
+	local oldkey, oldkeyindex, oldqueues
 
 	ItemRack_Sets_Name:ClearFocus()
 
@@ -2730,8 +2731,9 @@ function ItemRack_Sets_Save_OnClick()
 			-- grab old key binding before recreating set
 			oldkey = Rack_User[user].Sets[setname].key
 			oldkeyindex = Rack_User[user].Sets[setname].keyindex
+			oldqueues = Rack_User[user].Sets[setname].queues
 		end
-		Rack_User[user].Sets[setname] = { icon=ItemRack.SelectedIcon, key=oldkey, keyindex=oldkeyindex }
+		Rack_User[user].Sets[setname] = { icon=ItemRack.SelectedIcon, key=oldkey, keyindex=oldkeyindex, queues=oldqueues }
 		for i=0,19 do
 			if ItemRack.SetBuild[i]==1 then
 				Rack_User[user].Sets[setname][i] = {}

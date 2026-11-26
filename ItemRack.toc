@@ -10,3 +10,4 @@ ItemRack.lua
 ItemRack.xml
 ItemRackSets.xml
 mountGUID.lua
+ItemRackQueue.lua
