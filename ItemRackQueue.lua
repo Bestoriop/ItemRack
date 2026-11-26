@@ -1,6 +1,6 @@
 --[[ ItemRackQueue : queues propres a chaque set
 
-	Lot 1 : donnees uniquement. Aucun objet n'est equipe par ce fichier.
+	Donnees et choix de la queue active. Aucun objet n'est equipe par ce fichier.
 
 	Rack_User[user].Sets[setname].queues[slot] = {
 		enabled = 1 ou nil,
@@ -8,6 +8,9 @@
 	}
 	Rack_User[user].QueueStats[itemID de base] = { priority=1, keep=1, delay=secondes }
 	Les stats sont par objet et communes a tous les sets.
+
+	Rack_User[user].QueueOwners[slot] = { "PVP", "Mount" }
+	Pile des sets equipes pour ce slot : le dernier de la liste pilote le slot.
 ]]
 
 ItemRackQueue = {}
@@ -258,7 +261,109 @@ function ItemRackQueue.SetStat(id,key,value)
 	data.QueueStats[base] = next(stats) and stats or nil
 end
 
+--[[ Queue active : quel set pilote chaque slot ]]
+
+local function get_owners()
+	local data = Rack_User[get_user()]
+	data.QueueOwners = data.QueueOwners or {}
+	return data.QueueOwners
+end
+
+local function remove_name(stack,name)
+	for i=table.getn(stack),1,-1 do
+		if stack[i]==name then
+			table.remove(stack,i)
+		end
+	end
+end
+
+-- le set equipe passe en tete sur chacun de ses slots
+function ItemRackQueue.Claim(setname)
+	local set = ItemRackQueue.GetSet(setname)
+	if not set then return end
+
+	local owners = get_owners()
+	for slot=FIRST_SLOT,LAST_SLOT do
+		if set[slot] then
+			owners[slot] = owners[slot] or {}
+			remove_name(owners[slot],setname)
+			table.insert(owners[slot],setname)
+		end
+	end
+end
+
+-- le set retire rend ses slots au set precedent
+function ItemRackQueue.Release(setname)
+	if not ItemRackQueue.GetSet(setname) then return end
+
+	local owners = get_owners()
+	for slot=FIRST_SLOT,LAST_SLOT do
+		if owners[slot] then
+			remove_name(owners[slot],setname)
+		end
+	end
+end
+
+-- set qui pilote le slot, ou nil
+function ItemRackQueue.GetOwner(slot)
+	local stack = get_owners()[slot]
+	if not stack then return end
+
+	while table.getn(stack)>0 do
+		local setname = stack[table.getn(stack)]
+		if ItemRackQueue.IsSlotInSet(setname,slot) then
+			return setname
+		end
+		table.remove(stack) -- set supprime, ou slot retire du set
+	end
+end
+
+-- queue a appliquer sur le slot (nil si aucune) et set qui le pilote
+function ItemRackQueue.GetActive(slot)
+	local setname = ItemRackQueue.GetOwner(slot)
+	local queue = setname and ItemRackQueue.Get(setname,slot)
+	if queue and queue.enabled then
+		return queue, setname
+	end
+	return nil, setname
+end
+
+function ItemRackQueue.ResetOwners()
+	Rack_User[get_user()].QueueOwners = nil
+end
+
+-- tous les equipements et retraits de sets passent par Rack.EquipSet
+local original_equip_set = Rack.EquipSet
+Rack.EquipSet = function(setname)
+	if setname then
+		local _,_,removed = string.find(setname,"^Rack%-Unequip%-(.+)$")
+		if removed then
+			ItemRackQueue.Release(removed)
+		elseif not string.find(setname,"^Rack%-") and not string.find(setname,"^ItemRack") then
+			ItemRackQueue.Claim(setname)
+		end
+	end
+	original_equip_set(setname)
+end
+
 --[[ Commandes de test : /irq ]]
+
+local slot_suffix = { [11]=" 1", [12]=" 2", [13]=" 1", [14]=" 2" }
+
+function ItemRackQueue.PrintActive()
+	local any
+	msg("active queues")
+	for slot=FIRST_SLOT,LAST_SLOT do
+		local queue, setname = ItemRackQueue.GetActive(slot)
+		if setname then
+			any = true
+			DEFAULT_CHAT_FRAME:AddMessage(ItemRack.Indexes[slot].name..(slot_suffix[slot] or "").." ("..slot.."): "..setname..(queue and " - queue enabled" or " - no queue"))
+		end
+	end
+	if not any then
+		DEFAULT_CHAT_FRAME:AddMessage("No set is driving any slot. Equip a set first.")
+	end
+end
 
 local function item_label(id)
 	if id==ItemRackQueue.STOP then
@@ -301,12 +406,23 @@ local function usage()
 	DEFAULT_CHAT_FRAME:AddMessage("/irq priority|pause <slot> <position> <0 or 1> <set>")
 	DEFAULT_CHAT_FRAME:AddMessage("/irq delay <slot> <position> <seconds> <set>")
 	DEFAULT_CHAT_FRAME:AddMessage("/irq delete <slot> <set>")
+	DEFAULT_CHAT_FRAME:AddMessage("/irq active   |   /irq reset")
 end
 
 local moves = { top=true, up=true, down=true, bottom=true }
 local stat_keys = { priority="priority", pause="keep", delay="delay" }
 
 function ItemRackQueue.SlashHandler(input)
+	local word = string.lower(input or "")
+	if word=="active" then
+		ItemRackQueue.PrintActive()
+		return
+	elseif word=="reset" then
+		ItemRackQueue.ResetOwners()
+		ItemRackQueue.PrintActive()
+		return
+	end
+
 	local _,_,command,rest = string.find(input or "","^(%a+)%s+(.+)$")
 	if not command then
 		usage()
