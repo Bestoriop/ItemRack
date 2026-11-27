@@ -136,7 +136,10 @@ end
 
 -- raison globale de ne rien echanger pour l'instant
 local function blocked()
-	if UnitAffectingCombat("player") then
+	-- comme les events d'ItemRack : rien pendant qu'on configure les sets
+	if ItemRack_SetsFrame:IsVisible() then
+		return "sets window is open"
+	elseif UnitAffectingCombat("player") then
 		return "in combat"
 	elseif Rack.IsPlayerReallyDead() then
 		return "dead"
@@ -374,6 +377,18 @@ Rack.IsSetEquipped = function(setname)
 	local result = original_is_equipped(setname)
 	restore(set,saved)
 	return result
+end
+
+--[[ Enregistrement d'un set ]]
+
+-- un set enregistre contient ce qui est porte : il devient le set actif de ses slots
+local original_save = ItemRack_Sets_Save_OnClick
+ItemRack_Sets_Save_OnClick = function()
+	local setname = ItemRack_Sets_Name:GetText()
+	original_save()
+	if setname and setname~="" and logged_in() and Q.GetSet(setname) then
+		Q.Claim(setname)
+	end
 end
 
 --[[ Engrenage sur la barre ItemRack ]]
