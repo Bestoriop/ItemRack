@@ -105,7 +105,7 @@ end
 --[[ Choix pendant le jeu ]]
 
 -- renvoie bag,bagSlot de l'objet a equiper, ou nil et la raison
-function Engine.Decide(slot,queue)
+function Engine.Decide(slot,queue,taken)
 	local id = worn_id(slot)
 	if not id then
 		return nil,nil,"slot is empty"
@@ -124,7 +124,7 @@ function Engine.Decide(slot,queue)
 		if ready and list[i]==id then break end
 		local stats = Q.GetStats(list[i])
 		if not ready or enable==0 or (stats and stats.priority) then
-			local bag,bagSlot = find_in_bags(list[i],true)
+			local bag,bagSlot = find_in_bags(list[i],true,taken)
 			if bag then
 				return bag,bagSlot
 			end
@@ -393,30 +393,75 @@ end
 
 --[[ Engrenage sur la barre ItemRack ]]
 
+local GEAR_TEXTURE = "Interface\\AddOns\\ItemRack\\ItemRackQueue-Gear"
+local COLORS = {
+	active = { 1, .78, .2 },    -- dore : la queue agit
+	delay = { .82, .82, .82 },  -- gris : on attend la fin du Delay
+	paused = { 1, .22, .18 },   -- rouge : Pause Queue retient l'objet porte
+}
+
+-- etat de la queue d'un slot, d'apres l'objet porte
+local function gear_state(slot)
+	local id = worn_id(slot)
+	local reason = id and holding(slot,id)
+	if reason=="kept (Pause Queue)" then
+		return "paused"
+	elseif reason=="waiting (Delay)" then
+		return "delay"
+	end
+	return "active"
+end
+
 local gears = {}
 for i=1,table.getn(SLOTS) do
 	local button = getglobal("ItemRackInv"..SLOTS[i])
 	local frame = CreateFrame("Frame",nil,button)
-	frame:SetWidth(14)
-	frame:SetHeight(14)
-	frame:SetPoint("TOPLEFT",button,"TOPLEFT",0,0)
-	local icon = frame:CreateTexture(nil,"OVERLAY")
-	icon:SetAllPoints(frame)
-	icon:SetTexture("Interface\\Icons\\INV_Misc_Gear_01")
-	icon:SetTexCoord(.08,.92,.08,.92)
+	frame:SetAllPoints(button)
+	frame:SetFrameLevel(button:GetFrameLevel()+2)
+	-- engrenage en haut a droite
+	frame.gear = frame:CreateTexture(nil,"OVERLAY")
+	frame.gear:SetWidth(16)
+	frame.gear:SetHeight(16)
+	frame.gear:SetPoint("TOPRIGHT",frame,"TOPRIGHT",1,1)
+	frame.gear:SetTexture(GEAR_TEXTURE)
+	-- objet suivant en haut a gauche, comme l'attente de combat d'ItemRack
+	frame.nextItem = frame:CreateTexture(nil,"OVERLAY")
+	frame.nextItem:SetWidth(20)
+	frame.nextItem:SetHeight(20)
+	frame.nextItem:SetPoint("TOPLEFT",frame,"TOPLEFT",-2,2)
+	frame.nextItem:Hide()
 	frame:Hide()
 	gears[SLOTS[i]] = frame
 end
 
--- l'icone d'attente de combat d'ItemRack occupe le meme coin : elle passe devant
 function Engine.UpdateGears()
 	if not logged_in() then return end
+	local waiting = UnitAffectingCombat("player") or Rack.IsPlayerReallyDead()
+	local taken = {}
 	for i=1,table.getn(SLOTS) do
 		local slot = SLOTS[i]
-		if Q.GetActive(slot) and not Rack.CombatQueue[slot] then
-			gears[slot]:Show()
+		local frame = gears[slot]
+		local queue = Q.GetActive(slot)
+		if queue then
+			local color = COLORS[gear_state(slot)]
+			frame.gear:SetVertexColor(color[1],color[2],color[3])
+			frame:Show()
+
+			-- en combat ou mort : montrer ce qui sera equipe ensuite
+			local bag,bagSlot
+			if waiting and not Rack.CombatQueue[slot] then
+				bag,bagSlot = Engine.Decide(slot,queue,taken)
+			end
+			if bag then
+				taken[bag..":"..bagSlot] = true
+				local texture = GetContainerItemInfo(bag,bagSlot)
+				frame.nextItem:SetTexture(texture)
+				frame.nextItem:Show()
+			else
+				frame.nextItem:Hide()
+			end
 		else
-			gears[slot]:Hide()
+			frame:Hide()
 		end
 	end
 end

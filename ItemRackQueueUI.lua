@@ -15,7 +15,7 @@ Q.UI = UI
 
 local ROWS = 6
 local ROW_HEIGHT = 20
-local ICON_TEXTURE = "Interface\\Icons\\INV_Misc_Gear_01"
+local ICON_TEXTURE = "Interface\\AddOns\\ItemRack\\ItemRackQueue-Gear"
 
 local slot_suffix = { [11]=" 1", [12]=" 2", [13]=" 1", [14]=" 2" }
 
@@ -64,11 +64,10 @@ function UI.UpdateIcons()
 		if on_sets_tab then
 			local queue = is_editable(slot) and Q.Get(current_setname(),slot)
 			local lit = queue and queue.enabled
-			SetDesaturation(button.icon,not lit and 1 or nil)
 			if lit then
-				button.icon:SetVertexColor(1,1,1)
+				button.icon:SetVertexColor(1,.78,.2) -- dore
 			else
-				button.icon:SetVertexColor(.5,.5,.5)
+				button.icon:SetVertexColor(.45,.45,.45) -- grise
 			end
 			button:Show()
 		else
@@ -114,13 +113,12 @@ local function create_icon(slot)
 	local parent = getglobal("ItemRack_Sets_Inv"..slot)
 	local button = CreateFrame("Button","ItemRack_Sets_Inv"..slot.."Queue",parent)
 	button.slot = slot
-	button:SetWidth(15)
-	button:SetHeight(15)
+	button:SetWidth(16)
+	button:SetHeight(16)
 	button:SetPoint("BOTTOMRIGHT",parent,"BOTTOMRIGHT",1,-1)
 	button.icon = button:CreateTexture(nil,"ARTWORK")
 	button.icon:SetAllPoints(button)
 	button.icon:SetTexture(ICON_TEXTURE)
-	button.icon:SetTexCoord(.08,.92,.08,.92)
 	button:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square")
 	button:SetScript("OnClick",icon_click)
 	button:SetScript("OnEnter",icon_tooltip)
