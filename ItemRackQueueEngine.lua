@@ -1,0 +1,433 @@
+--[[ ItemRackQueueEngine : applique les queues (echanges automatiques)
+
+	Lot 4 : trinkets uniquement. La logique de choix reprend celle de TrinketMenu.
+	ItemRack.lua n'est pas modifie : les fonctions utiles sont accrochees ici.
+]]
+
+local Q = ItemRackQueue
+
+local Engine = {}
+Q.Engine = Engine
+
+-- slots geres par le moteur
+local SLOTS = { 13, 14 }
+local partner = { [13]=14, [14]=13 }
+
+-- un objet est "pret" s'il lui reste 30s de cooldown ou moins (cooldown d'equipement)
+local READY = 30
+
+local equipping = 0 -- >0 pendant l'execution de Rack.EquipSet
+
+local function msg(text)
+	DEFAULT_CHAT_FRAME:AddMessage("|cFF66AAFFItemRack Queue:|r "..text)
+end
+
+local function logged_in()
+	return Rack_User and Rack_User[UnitName("player").." of "..GetRealmName()] and true
+end
+
+-- dernier objet place par une queue dans chaque slot : { set=, id= }
+local function placed()
+	local data = Rack_User[UnitName("player").." of "..GetRealmName()]
+	data.QueuePut = data.QueuePut or {}
+	return data.QueuePut
+end
+
+--[[ Cooldowns et recherche d'objets ]]
+
+local function remaining(start,duration)
+	if not start or start==0 then
+		return 0
+	end
+	return duration-(GetTime()-start)
+end
+
+local function worn_id(slot)
+	if GetInventoryItemLink("player",slot) then
+		local _,id = Rack.GetItemInfo(slot)
+		return id
+	end
+end
+
+-- parcourt les sacs 0-4 (jamais la banque) a la recherche d'un exemplaire
+local function find_in_bags(id,readyOnly,taken)
+	for bag=0,4 do
+		for bagSlot=1,GetContainerNumSlots(bag) do
+			local key = bag..":"..bagSlot
+			if GetContainerItemLink(bag,bagSlot) and not (taken and taken[key]) then
+				local _,bagId = Rack.GetItemInfo(bag,bagSlot)
+				if bagId==id then
+					local _,_,locked = GetContainerItemInfo(bag,bagSlot)
+					if not locked then
+						local start,duration = GetContainerItemCooldown(bag,bagSlot)
+						if not readyOnly or remaining(start,duration)<=READY then
+							return bag,bagSlot,key
+						end
+					end
+				end
+			end
+		end
+	end
+end
+
+-- position du stop (ou fin de liste)
+local function stop_index(list)
+	for i=1,table.getn(list) do
+		if list[i]==Q.STOP then
+			return i
+		end
+	end
+	return table.getn(list)+1
+end
+
+local function is_above_stop(list,id)
+	for i=1,stop_index(list)-1 do
+		if list[i]==id then
+			return true
+		end
+	end
+end
+
+-- raison de conserver l'objet porte (Pause Queue ou Delay), sinon nil
+local function holding(slot,id)
+	local stats = Q.GetStats(id)
+	if not stats then return end
+
+	local start,duration,enable = GetInventoryItemCooldown("player",slot)
+	if stats.keep and (enable~=1 or remaining(start,duration)<=READY) then
+		return "kept (Pause Queue)"
+	end
+	if stats.delay and start>0 and remaining(start,duration)>READY and GetTime()-start<stats.delay then
+		return "waiting (Delay)"
+	end
+end
+
+--[[ Choix pendant le jeu ]]
+
+-- renvoie bag,bagSlot de l'objet a equiper, ou nil et la raison
+function Engine.Decide(slot,queue)
+	local id = worn_id(slot)
+	if not id then
+		return nil,nil,"slot is empty"
+	end
+	local reason = holding(slot,id)
+	if reason then
+		return nil,nil,reason
+	end
+
+	local start,duration,enable = GetInventoryItemCooldown("player",slot)
+	local ready = remaining(start,duration)<=READY
+	local list = queue.list
+
+	for i=1,stop_index(list)-1 do
+		-- l'objet porte est pret : rien de mieux plus bas dans la liste
+		if ready and list[i]==id then break end
+		local stats = Q.GetStats(list[i])
+		if not ready or enable==0 or (stats and stats.priority) then
+			local bag,bagSlot = find_in_bags(list[i],true)
+			if bag then
+				return bag,bagSlot
+			end
+		end
+	end
+
+	return nil,nil,ready and "worn item is ready, nothing to change" or "no ready item in bags"
+end
+
+-- raison globale de ne rien echanger pour l'instant
+local function blocked()
+	if UnitAffectingCombat("player") then
+		return "in combat"
+	elseif Rack.IsPlayerReallyDead() then
+		return "dead"
+	elseif Rack.SetSwapping then
+		return "ItemRack is swapping a set"
+	elseif CursorHasItem() or SpellIsTargeting() then
+		return "cursor is busy"
+	end
+end
+
+-- etat d'un slot ; echange si possible et si perform est vrai
+local function process(slot,perform)
+	local queue,setname = Q.GetActive(slot)
+	if not setname then
+		return "no set"
+	elseif not queue then
+		return setname..": no enabled queue"
+	end
+
+	local why = blocked()
+	if not why and Rack.CombatQueue[slot] then
+		why = "an item is waiting in ItemRack's combat queue"
+	elseif not why and IsInventoryItemLocked(slot) then
+		why = "slot is locked"
+	end
+	if why then
+		return setname..": "..why
+	end
+
+	local bag,bagSlot,reason = Engine.Decide(slot,queue)
+	if not bag then
+		return setname..": "..reason
+	end
+
+	if perform then
+		-- lire l'identifiant avant l'echange : le client ne se met a jour qu'a la reponse du serveur
+		local _,id = Rack.GetItemInfo(bag,bagSlot)
+		PickupContainerItem(bag,bagSlot)
+		PickupInventoryItem(slot)
+		placed()[slot] = { set=setname, id=id }
+		return setname..": swapped",true
+	end
+	return setname..": swap pending"
+end
+
+-- un seul echange par passage : le suivant voit des sacs a jour
+function Engine.Tick()
+	if not logged_in() then return end
+	for i=1,table.getn(SLOTS) do
+		local _,swapped = process(SLOTS[i],true)
+		if swapped then break end
+	end
+end
+
+--[[ A l'equipement d'un set : choisir directement l'objet de la queue ]]
+
+-- cherche un exemplaire disponible ; renvoie une cle identifiant son emplacement
+local function find_copy(id,slot,readyOnly,taken,usePartner)
+	local function worn(inv)
+		if not taken["i"..inv] and worn_id(inv)==id then
+			local start,duration = GetInventoryItemCooldown("player",inv)
+			if not readyOnly or remaining(start,duration)<=READY then
+				return "i"..inv
+			end
+		end
+	end
+	local key = worn(slot)
+	if key then return key end
+	local _,_,bagKey = find_in_bags(id,readyOnly,taken)
+	if bagKey then return bagKey end
+	if usePartner then
+		return worn(partner[slot])
+	end
+end
+
+local function choose(slot,queue,taken,usePartner)
+	local list = queue.list
+	local last = stop_index(list)-1
+	local current = worn_id(slot)
+
+	for i=1,last do -- premier objet pret dans l'ordre de la liste
+		local key = find_copy(list[i],slot,true,taken,usePartner)
+		if key then return list[i],key end
+	end
+	if current and is_above_stop(list,current) and not taken["i"..slot] then
+		return current,"i"..slot
+	end
+	for i=1,last do
+		local key = find_copy(list[i],slot,false,taken,usePartner)
+		if key then return list[i],key end
+	end
+end
+
+-- remplace temporairement les objets du set par ceux des queues actives.
+-- renvoie les valeurs d'origine
+local function substitute(set)
+	local saved = {}
+	local taken = {}
+	local queued = {}
+
+	for i=1,table.getn(SLOTS) do
+		local slot = SLOTS[i]
+		if set[slot] then
+			queued[slot] = Q.GetActive(slot)
+		end
+	end
+
+	-- reserver les objets fixes du set pour qu'une queue ne les prenne pas
+	for i=1,table.getn(SLOTS) do
+		local slot = SLOTS[i]
+		if set[slot] and not queued[slot] and type(set[slot].id)=="string" then
+			local key = find_copy(set[slot].id,slot,false,taken,true)
+			if key then taken[key] = true end
+		end
+	end
+
+	-- reserver ensuite les objets retenus a leur place (Pause Queue, Delay)
+	local held = {}
+	for i=1,table.getn(SLOTS) do
+		local slot = SLOTS[i]
+		local current = queued[slot] and worn_id(slot)
+		if current and not taken["i"..slot] and is_above_stop(queued[slot].list,current) and holding(slot,current) then
+			held[slot] = current
+			taken["i"..slot] = true
+		end
+	end
+
+	for i=1,table.getn(SLOTS) do
+		local slot = SLOTS[i]
+		if queued[slot] then
+			local id,key = held[slot],"i"..slot
+			if not id then
+				local usePartner = partner[slot] and queued[partner[slot]]
+				id,key = choose(slot,queued[slot],taken,usePartner)
+			end
+			if id then
+				taken[key] = true
+				saved[slot] = { id=set[slot].id, name=set[slot].name, old=set[slot].old, before=worn_id(slot), chosen=id }
+				set[slot].id = id
+				set[slot].name = Rack.GetNameByID(id)
+			end
+		end
+	end
+
+	return saved
+end
+
+local function restore(set,saved)
+	for slot,old in pairs(saved) do
+		set[slot].id = old.id
+		set[slot].name = old.name
+	end
+end
+
+-- "old" est ce que LoadSet remettra : un objet place par la queue de ce meme set
+-- ne doit pas ecraser ce qui etait porte avant lui
+local function was_placed(slot,setname,id)
+	local last = placed()[slot]
+	return last and id and last.set==setname and (last.id==id or last.prev==id)
+end
+
+local function keep_old(set,setname,saved)
+	for slot,info in pairs(saved) do
+		if was_placed(slot,setname,info.before) then
+			set[slot].old = info.old
+		elseif not set[slot].old then
+			set[slot].old = info.before
+		end
+	end
+end
+
+-- appele par ItemRackQueue.lua a la place de Rack.EquipSet d'origine
+function Q.RunEquip(setname,equip)
+	local set = setname and logged_in() and Q.GetSet(setname)
+	local saved,owners
+
+	-- les files internes (sortie de combat) gardent l'objet deja choisi
+	local internal = setname and (string.find(setname,"^ItemRack") or
+		string.find(setname,"^Rack%-") and not string.find(setname,"^Rack%-Unequip%-"))
+	-- ItemRack va remettre la demande a plus tard et repassera ici : choisir a ce moment-la
+	local deferred = (Rack.SetSwapping or Rack.IsPlayerReallyDead()) and not UnitAffectingCombat("player")
+	if set and not internal and not deferred then
+		owners = {}
+		for i=1,table.getn(SLOTS) do
+			local _,owner = Q.GetActive(SLOTS[i])
+			owners[SLOTS[i]] = owner
+		end
+		saved = substitute(set)
+	end
+
+	equipping = equipping+1
+	equip(setname)
+	equipping = equipping-1
+
+	if saved then
+		restore(set,saved)
+		local _,_,removed = string.find(setname,"^Rack%-Unequip%-(.+)$")
+		if not removed then
+			keep_old(set,setname,saved)
+		end
+		for slot,info in pairs(saved) do
+			if owners[slot] then
+				-- en combat l'objet choisi n'est pas encore porte : memoriser aussi l'actuel
+				local prev
+				if was_placed(slot,owners[slot],info.before) then
+					prev = info.before
+				end
+				placed()[slot] = { set=owners[slot], id=info.chosen, prev=prev }
+			end
+		end
+	end
+end
+
+-- un set dont la queue a change un objet reste considere comme equipe
+local original_is_equipped = Rack.IsSetEquipped
+Rack.IsSetEquipped = function(setname)
+	local set = setname and logged_in() and Q.GetSet(setname)
+	if not set or equipping>0 then
+		return original_is_equipped(setname)
+	end
+
+	local saved = {}
+	for i=1,table.getn(SLOTS) do
+		local slot = SLOTS[i]
+		local queue,owner = Q.GetActive(slot)
+		if set[slot] and queue and owner==setname then
+			local current = Rack.CombatQueue[slot] or worn_id(slot)
+			if current and is_above_stop(queue.list,current) then
+				saved[slot] = { id=set[slot].id, name=set[slot].name }
+				set[slot].id = current
+			end
+		end
+	end
+
+	local result = original_is_equipped(setname)
+	restore(set,saved)
+	return result
+end
+
+--[[ Engrenage sur la barre ItemRack ]]
+
+local gears = {}
+for i=1,table.getn(SLOTS) do
+	local button = getglobal("ItemRackInv"..SLOTS[i])
+	local frame = CreateFrame("Frame",nil,button)
+	frame:SetWidth(14)
+	frame:SetHeight(14)
+	frame:SetPoint("TOPLEFT",button,"TOPLEFT",0,0)
+	local icon = frame:CreateTexture(nil,"OVERLAY")
+	icon:SetAllPoints(frame)
+	icon:SetTexture("Interface\\Icons\\INV_Misc_Gear_01")
+	icon:SetTexCoord(.08,.92,.08,.92)
+	frame:Hide()
+	gears[SLOTS[i]] = frame
+end
+
+-- l'icone d'attente de combat d'ItemRack occupe le meme coin : elle passe devant
+function Engine.UpdateGears()
+	if not logged_in() then return end
+	for i=1,table.getn(SLOTS) do
+		local slot = SLOTS[i]
+		if Q.GetActive(slot) and not Rack.CombatQueue[slot] then
+			gears[slot]:Show()
+		else
+			gears[slot]:Hide()
+		end
+	end
+end
+
+--[[ Boucle et commande de diagnostic ]]
+
+local elapsed = 0
+local frame = CreateFrame("Frame","ItemRackQueue_EngineFrame")
+frame:SetScript("OnUpdate",function()
+	elapsed = elapsed+arg1
+	if elapsed<1 then return end
+	elapsed = 0
+	Engine.Tick()
+	Engine.UpdateGears()
+end)
+
+local original_slash = Q.SlashHandler
+SlashCmdList["ItemRackQueueCOMMAND"] = function(input)
+	if string.lower(input or "")=="status" then
+		for i=1,table.getn(SLOTS) do
+			msg("slot "..SLOTS[i]..": "..process(SLOTS[i],false))
+		end
+		return
+	end
+	original_slash(input)
+	if not input or input=="" then
+		DEFAULT_CHAT_FRAME:AddMessage("/irq status")
+	end
+end

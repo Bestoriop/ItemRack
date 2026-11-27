@@ -1,6 +1,6 @@
 --[[ ItemRackQueue : queues propres a chaque set
 
-	Donnees et choix de la queue active. Aucun objet n'est equipe par ce fichier.
+	Donnees et choix de la queue active. Les echanges automatiques sont dans ItemRackQueueEngine.lua.
 
 	Rack_User[user].Sets[setname].queues[slot] = {
 		enabled = 1 ou nil,
@@ -343,7 +343,11 @@ Rack.EquipSet = function(setname)
 			ItemRackQueue.Claim(setname)
 		end
 	end
-	original_equip_set(setname)
+	if ItemRackQueue.RunEquip then -- ItemRackQueueEngine.lua
+		ItemRackQueue.RunEquip(setname,original_equip_set)
+	else
+		original_equip_set(setname)
+	end
 end
 
 --[[ Commandes de test : /irq ]]
