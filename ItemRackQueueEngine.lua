@@ -1,6 +1,7 @@
 --[[ ItemRackQueueEngine : applique les queues (echanges automatiques)
 
-	Lot 4 : trinkets uniquement. La logique de choix reprend celle de TrinketMenu.
+	Tous les slots sauf les munitions. En combat, seuls les slots d'armes et la relique
+	(16, 17, 18) changent. La logique de choix reprend celle de TrinketMenu.
 	ItemRack.lua n'est pas modifie : les fonctions utiles sont accrochees ici.
 ]]
 
@@ -9,9 +10,11 @@ local Q = ItemRackQueue
 local Engine = {}
 Q.Engine = Engine
 
--- slots geres par le moteur
-local SLOTS = { 13, 14 }
-local partner = { [13]=14, [14]=13 }
+-- slots geres par le moteur (l'ordre compte : main droite avant main gauche)
+local SLOTS = { 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19 }
+-- slots pouvant recevoir le meme objet
+local partner = { [11]=12, [12]=11, [13]=14, [14]=13, [16]=17, [17]=16 }
+local MAINHAND, OFFHAND = 16, 17
 
 -- un objet est "pret" s'il lui reste 30s de cooldown ou moins (cooldown d'equipement)
 local READY = 30
@@ -102,12 +105,58 @@ local function holding(slot,id)
 	end
 end
 
+--[[ Armes a deux mains ]]
+
+local function is_two_hand(id)
+	if type(id)~="string" then return end
+	local _,_,item = string.find(id,"^(%d+)")
+	local _,_,_,_,_,_,_,equipLoc = GetItemInfo(item or "")
+	return equipLoc=="INVTYPE_2HWEAPON"
+end
+
+local function has_free_slot()
+	Rack.ClearLockList()
+	for bag=0,4 do
+		if Rack.FindSpaceInBag(bag) then
+			return true
+		end
+	end
+end
+
+-- la main gauche est retenue par Delay ou Pause Queue
+local function offhand_held()
+	local id = worn_id(OFFHAND)
+	return id and Q.GetActive(OFFHAND) and holding(OFFHAND,id)
+end
+
+-- raison de ne pas passer a une arme a deux mains pendant le jeu
+local function two_hand_refused(id)
+	if is_two_hand(id) and worn_id(OFFHAND) then
+		if offhand_held() then
+			return "off hand is held (Delay or Pause Queue)"
+		elseif worn_id(MAINHAND) and not has_free_slot() then
+			return "no free bag slot for the off hand"
+		end
+	end
+end
+
 --[[ Choix pendant le jeu ]]
 
 -- renvoie bag,bagSlot de l'objet a equiper, ou nil et la raison
 function Engine.Decide(slot,queue,taken)
 	local id = worn_id(slot)
+	local list = queue.list
+
 	if not id then
+		-- main gauche vide apres une arme a deux mains : la remplir
+		if slot==OFFHAND and not is_two_hand(worn_id(MAINHAND)) then
+			for i=1,stop_index(list)-1 do
+				local bag,bagSlot = find_in_bags(list[i],true,taken)
+				if bag then
+					return bag,bagSlot
+				end
+			end
+		end
 		return nil,nil,"slot is empty"
 	end
 	local reason = holding(slot,id)
@@ -117,29 +166,36 @@ function Engine.Decide(slot,queue,taken)
 
 	local start,duration,enable = GetInventoryItemCooldown("player",slot)
 	local ready = remaining(start,duration)<=READY
-	local list = queue.list
+	-- "cooldown pas encore demarre" : regle TrinketMenu, reservee aux trinkets
+	local pending = enable==0 and (slot==13 or slot==14)
+	local refused
 
 	for i=1,stop_index(list)-1 do
 		-- l'objet porte est pret : rien de mieux plus bas dans la liste
 		if ready and list[i]==id then break end
 		local stats = Q.GetStats(list[i])
-		if not ready or enable==0 or (stats and stats.priority) then
+		if not ready or pending or (stats and stats.priority) then
 			local bag,bagSlot = find_in_bags(list[i],true,taken)
 			if bag then
-				return bag,bagSlot
+				local why = slot==MAINHAND and two_hand_refused(list[i])
+				if why then
+					refused = why
+				else
+					return bag,bagSlot
+				end
 			end
 		end
 	end
 
-	return nil,nil,ready and "worn item is ready, nothing to change" or "no ready item in bags"
+	return nil,nil,refused or (ready and "worn item is ready, nothing to change" or "no ready item in bags")
 end
 
--- raison globale de ne rien echanger pour l'instant
-local function blocked()
+-- raison de ne rien echanger dans ce slot pour l'instant
+local function blocked(slot)
 	-- comme les events d'ItemRack : rien pendant qu'on configure les sets
 	if ItemRack_SetsFrame:IsVisible() then
 		return "sets window is open"
-	elseif UnitAffectingCombat("player") then
+	elseif UnitAffectingCombat("player") and not Rack.SlotInfo[slot].swappable then
 		return "in combat"
 	elseif Rack.IsPlayerReallyDead() then
 		return "dead"
@@ -159,7 +215,7 @@ local function process(slot,perform)
 		return setname..": no enabled queue"
 	end
 
-	local why = blocked()
+	local why = blocked(slot)
 	if not why and Rack.CombatQueue[slot] then
 		why = "an item is waiting in ItemRack's combat queue"
 	elseif not why and IsInventoryItemLocked(slot) then
@@ -177,9 +233,16 @@ local function process(slot,perform)
 	if perform then
 		-- lire l'identifiant avant l'echange : le client ne se met a jour qu'a la reponse du serveur
 		local _,id = Rack.GetItemInfo(bag,bagSlot)
+		local offhand = slot==MAINHAND and is_two_hand(id) and worn_id(OFFHAND)
 		PickupContainerItem(bag,bagSlot)
 		PickupInventoryItem(slot)
 		placed()[slot] = { set=setname, id=id }
+		if offhand then -- la main gauche est videe par l'arme a deux mains
+			local _,owner = Q.GetActive(OFFHAND)
+			if owner then
+				placed()[OFFHAND] = { set=owner, id=0 }
+			end
+		end
 		return setname..": swapped",true
 	end
 	return setname..": swap pending"
@@ -210,13 +273,18 @@ local function find_copy(id,slot,readyOnly,taken,usePartner)
 	if key then return key end
 	local _,_,bagKey = find_in_bags(id,readyOnly,taken)
 	if bagKey then return bagKey end
-	if usePartner then
+	if usePartner and partner[slot] then
 		return worn(partner[slot])
 	end
 end
 
-local function choose(slot,queue,taken,usePartner)
-	local list = queue.list
+local function choose(slot,queue,taken,usePartner,refused)
+	local list = {}
+	for i=1,table.getn(queue.list) do
+		if queue.list[i]==Q.STOP or not (refused and refused(queue.list[i])) then
+			table.insert(list,queue.list[i])
+		end
+	end
 	local last = stop_index(list)-1
 	local current = worn_id(slot)
 
@@ -235,7 +303,14 @@ end
 
 -- remplace temporairement les objets du set par ceux des queues actives.
 -- renvoie les valeurs d'origine
+local function replace(set,saved,slot,id)
+	saved[slot] = { id=set[slot].id, name=set[slot].name, old=set[slot].old, before=worn_id(slot) or 0, chosen=id }
+	set[slot].id = id
+	set[slot].name = Rack.GetNameByID(id)
+end
+
 local function substitute(set)
+	local added
 	local saved = {}
 	local taken = {}
 	local queued = {}
@@ -273,18 +348,35 @@ local function substitute(set)
 			local id,key = held[slot],"i"..slot
 			if not id then
 				local usePartner = partner[slot] and queued[partner[slot]]
-				id,key = choose(slot,queued[slot],taken,usePartner)
+				-- pas d'arme a deux mains si la main gauche est retenue ou ne peut pas aller au sac
+				local refused
+				if slot==MAINHAND and (held[OFFHAND]
+					or (not set[OFFHAND] and offhand_held())
+					or (worn_id(OFFHAND) and not has_free_slot())) then
+					refused = is_two_hand
+				end
+				id,key = choose(slot,queued[slot],taken,usePartner,refused)
 			end
 			if id then
 				taken[key] = true
-				saved[slot] = { id=set[slot].id, name=set[slot].name, old=set[slot].old, before=worn_id(slot), chosen=id }
-				set[slot].id = id
-				set[slot].name = Rack.GetNameByID(id)
+				replace(set,saved,slot,id)
+			end
+		end
+		-- arme a deux mains en main droite : la main gauche doit rester vide.
+		-- a faire avant le choix de la main gauche
+		if slot==MAINHAND and set[MAINHAND] and is_two_hand(set[MAINHAND].id) then
+			if set[OFFHAND] and (queued[MAINHAND] or queued[OFFHAND]) then
+				replace(set,saved,OFFHAND,0)
+				queued[OFFHAND] = nil
+				held[OFFHAND] = nil
+			elseif not set[OFFHAND] and saved[MAINHAND] and saved[MAINHAND].id~=set[MAINHAND].id then
+				-- ItemRack va ajouter la main gauche au set : a retirer ensuite
+				added = true
 			end
 		end
 	end
 
-	return saved
+	return saved,added
 end
 
 local function restore(set,saved)
@@ -303,9 +395,9 @@ end
 
 local function keep_old(set,setname,saved)
 	for slot,info in pairs(saved) do
-		if was_placed(slot,setname,info.before) then
+		if info.old and was_placed(slot,setname,info.before) then
 			set[slot].old = info.old
-		elseif not set[slot].old then
+		elseif not set[slot].old and info.before~=0 then
 			set[slot].old = info.before
 		end
 	end
@@ -314,7 +406,7 @@ end
 -- appele par ItemRackQueue.lua a la place de Rack.EquipSet d'origine
 function Q.RunEquip(setname,equip)
 	local set = setname and logged_in() and Q.GetSet(setname)
-	local saved,owners
+	local saved,owners,added
 
 	-- les files internes (sortie de combat) gardent l'objet deja choisi
 	local internal = setname and (string.find(setname,"^ItemRack") or
@@ -327,7 +419,7 @@ function Q.RunEquip(setname,equip)
 			local _,owner = Q.GetActive(SLOTS[i])
 			owners[SLOTS[i]] = owner
 		end
-		saved = substitute(set)
+		saved,added = substitute(set)
 	end
 
 	equipping = equipping+1
@@ -336,6 +428,9 @@ function Q.RunEquip(setname,equip)
 
 	if saved then
 		restore(set,saved)
+		if added then
+			set[OFFHAND] = nil
+		end
 		local _,_,removed = string.find(setname,"^Rack%-Unequip%-(.+)$")
 		if not removed then
 			keep_old(set,setname,saved)
@@ -371,6 +466,16 @@ Rack.IsSetEquipped = function(setname)
 				saved[slot] = { id=set[slot].id, name=set[slot].name }
 				set[slot].id = current
 			end
+		end
+	end
+
+	-- la queue de la main droite a mis une arme a deux mains : main gauche vide attendue
+	local queue,owner = Q.GetActive(MAINHAND)
+	if set[OFFHAND] and queue and owner==setname and not worn_id(OFFHAND) then
+		local current = Rack.CombatQueue[MAINHAND] or worn_id(MAINHAND)
+		if current and is_two_hand(current) and is_above_stop(queue.list,current) then
+			saved[OFFHAND] = saved[OFFHAND] or { id=set[OFFHAND].id, name=set[OFFHAND].name }
+			set[OFFHAND].id = 0
 		end
 	end
 
@@ -436,7 +541,8 @@ end
 
 function Engine.UpdateGears()
 	if not logged_in() then return end
-	local waiting = UnitAffectingCombat("player") or Rack.IsPlayerReallyDead()
+	local combat = UnitAffectingCombat("player")
+	local dead = Rack.IsPlayerReallyDead()
 	local taken = {}
 	for i=1,table.getn(SLOTS) do
 		local slot = SLOTS[i]
@@ -449,6 +555,7 @@ function Engine.UpdateGears()
 
 			-- en combat ou mort : montrer ce qui sera equipe ensuite
 			local bag,bagSlot
+			local waiting = dead or (combat and not Rack.SlotInfo[slot].swappable)
 			if waiting and not Rack.CombatQueue[slot] then
 				bag,bagSlot = Engine.Decide(slot,queue,taken)
 			end
@@ -481,8 +588,16 @@ end)
 local original_slash = Q.SlashHandler
 SlashCmdList["ItemRackQueueCOMMAND"] = function(input)
 	if string.lower(input or "")=="status" then
+		local any
 		for i=1,table.getn(SLOTS) do
-			msg("slot "..SLOTS[i]..": "..process(SLOTS[i],false))
+			local _,owner = Q.GetActive(SLOTS[i])
+			if owner then
+				msg("slot "..SLOTS[i]..": "..process(SLOTS[i],false))
+				any = true
+			end
+		end
+		if not any then
+			msg("no slot is driven by a set")
 		end
 		return
 	end
