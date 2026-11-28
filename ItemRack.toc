@@ -1,7 +1,7 @@
 ## Interface: 11200
-## Author: Gello (Modified by Khalil, McPewPew and many turtles)
-## Title: ItemRack
-## Notes: Item sets and context menus for inventory items
+## Author: Gello (Modified by Rafalexxxx, Khalil, McPewPew and many turtles)
+## Title: ItemRack |cffffd700with queues|r
+## Notes: Item sets, queues and events for inventory items
 ## Version: 1.98
 ## SavedVariables: ItemRack_Users, ItemRack_Settings, ItemRack_Events, Rack_User
 ## OptionalDeps: IsMounted, ButtonHole
