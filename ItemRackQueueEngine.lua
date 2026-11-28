@@ -29,13 +29,6 @@ local function logged_in()
 	return Rack_User and Rack_User[UnitName("player").." of "..GetRealmName()] and true
 end
 
--- dernier objet place par une queue dans chaque slot : { set=, id= }
-local function placed()
-	local data = Rack_User[UnitName("player").." of "..GetRealmName()]
-	data.QueuePut = data.QueuePut or {}
-	return data.QueuePut
-end
-
 --[[ Cooldowns et recherche d'objets ]]
 
 local function remaining(start,duration)
@@ -91,6 +84,72 @@ local function is_above_stop(list,id)
 	end
 end
 
+-- dernier objet place par une queue dans chaque slot : { set=, id= }
+local function placed()
+	local data = Rack_User[UnitName("player").." of "..GetRealmName()]
+	data.QueuePut = data.QueuePut or {}
+	return data.QueuePut
+end
+
+--[[ Pause apres un echange manuel ]]
+
+-- option globale, dans l'onglet des options d'ItemRack (decochee par defaut)
+ItemRack.OptInfo["ItemRack_Opt_QueuePause"] = {
+	text = "Pause queue on manual swap",
+	tooltip = "When you swap an item yourself, the queue of that slot pauses until you equip a set containing that slot.",
+	type = "Check",
+	info = "QueuePause"
+}
+table.insert(ItemRack.OptScroll,{ idx="ItemRack_Opt_QueuePause" })
+
+local function pause_option()
+	return ItemRack_Settings and ItemRack_Settings.QueuePause=="ON"
+end
+
+local function paused()
+	local data = Rack_User[UnitName("player").." of "..GetRealmName()]
+	data.QueuePaused = data.QueuePaused or {}
+	return data.QueuePaused
+end
+
+local function is_paused(slot)
+	return pause_option() and paused()[slot]
+end
+
+-- l'echange vient du joueur : id est l'identifiant du nouvel objet (0 = vide)
+local function manual_swap(slot,id)
+	if not pause_option() or ItemRack_SetsFrame:IsVisible() then return end
+	local queue,owner = Q.GetActive(slot)
+	if queue then
+		paused()[slot] = 1
+		-- LoadSet doit toujours remettre ce qui etait porte avant ce set
+		local last = placed()[slot]
+		if last and last.set==owner then
+			-- en combat le nouvel objet n'est pas encore porte : memoriser aussi l'actuel
+			local current = worn_id(slot)
+			local prev
+			if current and (last.id==current or last.prev==current) then
+				prev = current
+			end
+			placed()[slot] = { set=owner, id=id, prev=prev }
+		end
+	end
+end
+
+local last_worn = {} -- dernier objet vu dans chaque slot
+local expected = {}  -- objet que le moteur est en train d'equiper
+local settle = 0     -- les changements avant cet instant viennent d'un set
+local picked = {}    -- pause creee par un choix encore en attente de combat
+
+local function quiet_for(seconds)
+	settle = math.max(settle,GetTime()+seconds)
+end
+
+local function base_item(id)
+	local _,_,base = string.find(id or "","^(%d+)")
+	return base or 0
+end
+
 -- raison de conserver l'objet porte (Pause Queue ou Delay), sinon nil
 local function holding(slot,id)
 	local stats = Q.GetStats(id)
@@ -126,6 +185,9 @@ end
 -- la main gauche est retenue par Delay ou Pause Queue
 local function offhand_held()
 	local id = worn_id(OFFHAND)
+	if id and is_paused(OFFHAND) then
+		return true
+	end
 	return id and Q.GetActive(OFFHAND) and holding(OFFHAND,id)
 end
 
@@ -190,6 +252,35 @@ function Engine.Decide(slot,queue,taken)
 	return nil,nil,refused or (ready and "worn item is ready, nothing to change" or "no ready item in bags")
 end
 
+-- compare chaque slot a ce qui etait porte au passage precedent
+function Engine.Observe()
+	if not logged_in() then return end
+	local busy = Rack.SetSwapping or Rack.TimerEnabled("WaitToIterate")
+	if busy then
+		quiet_for(2)
+	end
+	if not pause_option() then
+		local list = paused()
+		for i=1,table.getn(SLOTS) do
+			list[SLOTS[i]] = nil
+		end
+	end
+	local quiet = busy or GetTime()<settle
+	for i=1,table.getn(SLOTS) do
+		local slot = SLOTS[i]
+		local id = worn_id(slot)
+		local base = base_item(id)
+		if last_worn[slot]~=base then
+			if last_worn[slot] and not quiet and expected[slot]~=base then
+				manual_swap(slot,id or 0)
+			end
+			expected[slot] = nil
+			picked[slot] = nil
+			last_worn[slot] = base
+		end
+	end
+end
+
 -- raison de ne rien echanger dans ce slot pour l'instant
 local function blocked(slot)
 	-- comme les events d'ItemRack : rien pendant qu'on configure les sets
@@ -215,6 +306,10 @@ local function process(slot,perform)
 		return setname..": no enabled queue"
 	end
 
+	if is_paused(slot) then
+		return setname..": paused by a manual swap"
+	end
+
 	local why = blocked(slot)
 	if not why and Rack.CombatQueue[slot] then
 		why = "an item is waiting in ItemRack's combat queue"
@@ -237,11 +332,13 @@ local function process(slot,perform)
 		PickupContainerItem(bag,bagSlot)
 		PickupInventoryItem(slot)
 		placed()[slot] = { set=setname, id=id }
+		expected[slot] = base_item(id)
 		if offhand then -- la main gauche est videe par l'arme a deux mains
 			local _,owner = Q.GetActive(OFFHAND)
 			if owner then
 				placed()[OFFHAND] = { set=owner, id=0 }
 			end
+			expected[OFFHAND] = 0
 		end
 		return setname..": swapped",true
 	end
@@ -413,6 +510,18 @@ function Q.RunEquip(setname,equip)
 		string.find(setname,"^Rack%-") and not string.find(setname,"^Rack%-Unequip%-"))
 	-- ItemRack va remettre la demande a plus tard et repassera ici : choisir a ce moment-la
 	local deferred = (Rack.SetSwapping or Rack.IsPlayerReallyDead()) and not UnitAffectingCombat("player")
+	if setname and logged_in() then
+		Engine.Observe() -- d'abord relever un echange fait juste avant par le joueur
+		quiet_for(2) -- ce qui change maintenant vient d'ItemRack
+	end
+	if set and not internal then
+		-- equiper un set contenant le slot relance sa queue
+		for i=1,table.getn(SLOTS) do
+			if set[SLOTS[i]] then
+				paused()[SLOTS[i]] = nil
+			end
+		end
+	end
 	if set and not internal and not deferred then
 		owners = {}
 		for i=1,table.getn(SLOTS) do
@@ -460,7 +569,7 @@ Rack.IsSetEquipped = function(setname)
 	for i=1,table.getn(SLOTS) do
 		local slot = SLOTS[i]
 		local queue,owner = Q.GetActive(slot)
-		if set[slot] and queue and owner==setname then
+		if set[slot] and queue and owner==setname and not is_paused(slot) then
 			local current = Rack.CombatQueue[slot] or worn_id(slot)
 			if current and is_above_stop(queue.list,current) then
 				saved[slot] = { id=set[slot].id, name=set[slot].name }
@@ -471,7 +580,7 @@ Rack.IsSetEquipped = function(setname)
 
 	-- la queue de la main droite a mis une arme a deux mains : main gauche vide attendue
 	local queue,owner = Q.GetActive(MAINHAND)
-	if set[OFFHAND] and queue and owner==setname and not worn_id(OFFHAND) then
+	if set[OFFHAND] and queue and owner==setname and not is_paused(MAINHAND) and not worn_id(OFFHAND) then
 		local current = Rack.CombatQueue[MAINHAND] or worn_id(MAINHAND)
 		if current and is_two_hand(current) and is_above_stop(queue.list,current) then
 			saved[OFFHAND] = saved[OFFHAND] or { id=set[OFFHAND].id, name=set[OFFHAND].name }
@@ -484,6 +593,27 @@ Rack.IsSetEquipped = function(setname)
 	return result
 end
 
+--[[ Choix manuel mis en attente (menu d'ItemRack en combat) ]]
+
+local original_combat_queue = Rack.AddToCombatQueue
+Rack.AddToCombatQueue = function(slot,id)
+	local before = Rack.CombatQueue[slot]
+	original_combat_queue(slot,id)
+	-- equipping==0 : la demande ne vient pas d'un set
+	if equipping==0 and logged_in() then
+		if Rack.CombatQueue[slot] then
+			local was = paused()[slot]
+			manual_swap(slot,id)
+			if not was and paused()[slot] then
+				picked[slot] = true
+			end
+		elseif before and picked[slot] then -- choix annule : rien ne changera
+			paused()[slot] = nil
+			picked[slot] = nil
+		end
+	end
+end
+
 --[[ Enregistrement d'un set ]]
 
 -- un set enregistre contient ce qui est porte : il devient le set actif de ses slots
@@ -493,6 +623,12 @@ ItemRack_Sets_Save_OnClick = function()
 	original_save()
 	if setname and setname~="" and logged_in() and Q.GetSet(setname) then
 		Q.Claim(setname)
+		local set = Q.GetSet(setname)
+		for i=1,table.getn(SLOTS) do
+			if set[SLOTS[i]] then
+				paused()[SLOTS[i]] = nil
+			end
+		end
 	end
 end
 
@@ -502,11 +638,14 @@ local GEAR_TEXTURE = "Interface\\AddOns\\ItemRack\\ItemRackQueue-Gear"
 local COLORS = {
 	active = { 1, .78, .2 },    -- dore : la queue agit
 	delay = { .82, .82, .82 },  -- gris : on attend la fin du Delay
-	paused = { 1, .22, .18 },   -- rouge : Pause Queue retient l'objet porte
+	paused = { 1, .22, .18 },   -- rouge : echange manuel ou Pause Queue
 }
 
 -- etat de la queue d'un slot, d'apres l'objet porte
 local function gear_state(slot)
+	if is_paused(slot) then
+		return "paused"
+	end
 	local id = worn_id(slot)
 	local reason = id and holding(slot,id)
 	if reason=="kept (Pause Queue)" then
@@ -556,7 +695,7 @@ function Engine.UpdateGears()
 			-- en combat ou mort : montrer ce qui sera equipe ensuite
 			local bag,bagSlot
 			local waiting = dead or (combat and not Rack.SlotInfo[slot].swappable)
-			if waiting and not Rack.CombatQueue[slot] then
+			if waiting and not Rack.CombatQueue[slot] and not is_paused(slot) then
 				bag,bagSlot = Engine.Decide(slot,queue,taken)
 			end
 			if bag then
@@ -577,10 +716,16 @@ end
 
 local elapsed = 0
 local frame = CreateFrame("Frame","ItemRackQueue_EngineFrame")
+-- apres un chargement, laisser a l'inventaire le temps d'arriver
+frame:RegisterEvent("PLAYER_ENTERING_WORLD")
+frame:SetScript("OnEvent",function()
+	quiet_for(5)
+end)
 frame:SetScript("OnUpdate",function()
 	elapsed = elapsed+arg1
 	if elapsed<1 then return end
 	elapsed = 0
+	Engine.Observe()
 	Engine.Tick()
 	Engine.UpdateGears()
 end)
