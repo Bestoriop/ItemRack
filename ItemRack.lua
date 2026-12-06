@@ -2132,16 +2132,17 @@ end
 
 --[[ Cooldowns ]]--
 
+-- returns the text and its color (r,g,b)
 local function format_time(seconds)
 
-	if seconds<60 then
-		return math.floor(seconds+.5)..((ItemRack_Settings.BigCooldown=="ON") and "" or " s")
+	if seconds<=5 then
+		return string.format("%.1f",seconds), 1,.1,.1 -- red, one decimal
+	elseif seconds<=100 then
+		return math.ceil(seconds), 1,.82,0 -- yellow
+	elseif seconds<3600 then
+		return math.ceil(seconds/60).."m", 1,1,1 -- white
 	else
-		if seconds < 3600 then 
-			return math.ceil((seconds/60)).." m"
-		else
-			return math.ceil((seconds/3600)).." h"
-		end
+		return math.ceil(seconds/3600).."h", 1,1,1
 	end
 
 end
@@ -2150,12 +2151,14 @@ local function write_cooldown(where,start,duration)
 
 	local cooldown = duration - (ItemRack.CurrentTime - start)
 
-	if start==0 then
+	if start==0 or cooldown<=0 then
 		where:SetText("")
 	elseif cooldown<3 and not where:GetText() then
 		-- this is a global cooldown. don't display it. not accurate but at least not annoying
 	else
-		where:SetText(format_time(cooldown))
+		local text,r,g,b = format_time(cooldown)
+		where:SetText(text)
+		where:SetTextColor(r,g,b,1)
 	end
 end
 
@@ -2273,23 +2276,24 @@ function ItemRack_CooldownUpdate_OnHide()
 		_G["ItemRackInv"..i.."Time"]:SetText("")
 	end
 	for i=1,30 do
-		_G["ItemRackMenu"..i.."Time"]:SetText("")
+		local item = _G["ItemRackMenu"..i.."Time"]
+		if item then
+			item:SetText("")
+		end
 	end
 end
 
--- changes the cooldown number on button named "button" to big/small depending on .BigCooldown
 function ItemRack_SetCooldownFont(button)
 
 	local item = _G[button.."Time"]
+	if not item then return end -- menu buttons are only created when needed
 
 	if ItemRack_Settings.BigCooldown=="ON" then
 		item:SetFont("Fonts\\FRIZQT__.TTF",16,"OUTLINE")
-		item:SetTextColor(1,.82,0,1)
 		item:ClearAllPoints()
 		item:SetPoint("CENTER",button,"CENTER")
 	else
 		item:SetFont("Fonts\\ARIALN.TTF",14,"OUTLINE")
-		item:SetTextColor(1,1,1,1)
 		item:ClearAllPoints()
 		item:SetPoint("BOTTOM",button,"BOTTOM")
 	end
@@ -3993,7 +3997,7 @@ function Rack.Initialize()
 	Rack.CreateTimer("ScaleUpdate",Rack.ScaleUpdate,.1,1) -- scaling
 	Rack.CreateTimer("TooltipUpdate",Rack.TooltipUpdate,1,1) -- tooltip update
 	Rack.CreateTimer("ControlFrame",Rack.ControlFrame,.75,1) -- controls on bar
-	Rack.CreateTimer("CooldownUpdate",ItemRack_CooldownUpdate_OnUpdate,1,1) -- cooldown/notify
+	Rack.CreateTimer("CooldownUpdate",ItemRack_CooldownUpdate_OnUpdate,.1,1) -- cooldown/notify
 	Rack.CreateTimer("MenuFrame",Rack.MenuFrame,.25,1) -- menu mouseover check
 	Rack.CreateTimer("InvUpdate",ItemRack_InvUpdate_OnUpdate,.25,1) -- inventory throttle
 end
